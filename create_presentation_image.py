@@ -457,8 +457,8 @@ def create_banner():
         draw.rounded_rectangle((rx, card_y, rx + card_w, card_y + 4), radius=2, fill=COLOR_ORANGE)
 
         draw.text((rx + 30, card_y + 25), "Bereit für die Hosentasche? (100% Vibecode)", font=font_item_title, fill=COLOR_TEXT_WHITE)
-        draw.text((rx + 30, card_y + 65), f"Das Meilenstein-Release v{VERSION} bringt Kommentare (+ / - Voting & Antworten),", font=font_item_desc, fill=COLOR_TEXT_GRAY)
-        draw.text((rx + 30, card_y + 95), "Video-Fortschrittsbalken, muOS-Support und QR-Code Login – in feinster Amtssprache.", font=font_item_desc, fill=COLOR_TEXT_GRAY)
+        draw.text((rx + 30, card_y + 65), f"Release v{VERSION}: Stabilitäts- & Cache-Fixes, ehrliche Votes, korrekte Kommentar- &", font=font_item_desc, fill=COLOR_TEXT_GRAY)
+        draw.text((rx + 30, card_y + 95), "Tastatur-Eingaben und zuverlässige Login-Fehler – weiterhin 100% Vibecode in Amtssprache.", font=font_item_desc, fill=COLOR_TEXT_GRAY)
         draw.text((rx + 30, card_y + 135), "Feedback, Benis & Pull Requests auf GitHub jederzeit willkommen!", font=font_item_desc, fill=COLOR_ORANGE)
 
     im.save(BANNER_PATH, "PNG", quality=95)
