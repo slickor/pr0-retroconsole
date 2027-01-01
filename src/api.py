@@ -47,6 +47,73 @@ FLAG_NAMES = {
     FLAG_NSFP: "NSFP",
 }
 
+LOGIN_ERROR_MESSAGES = {
+    "invalidCaptcha": "Falscher Captcha-Code. Bitte erneut versuchen.",
+    "invalidLogin": "Benutzername oder Passwort ist nicht korrekt.",
+    "emailNotConfirmed": "E-Mail-Adresse ist noch nicht bestätigt.",
+    "banned": "Dieser Account ist gesperrt.",
+    "badRequest": "Ungültige Anfrage.",
+}
+
+
+def extract_api_error(payload: Any) -> str | None:
+    """Extract a human-readable error string from a pr0gramm JSON API payload."""
+    if not isinstance(payload, dict):
+        return None
+    err = payload.get("error")
+    if not err:
+        return None
+    msg = payload.get("msg") or ""
+    return f"{msg} ({err})" if msg else str(err)
+
+
+def _error_from_http_exception(exc: Exception) -> str | None:
+    """Try to extract a pr0gramm JSON error message from an HTTPError response."""
+    resp = getattr(exc, "response", None)
+    if resp is None:
+        return None
+    try:
+        payload = resp.json()
+    except Exception:
+        payload = None
+    return extract_api_error(payload)
+
+
+def order_comments_for_display(comments: list[dict[str, Any]]) -> list[tuple[dict[str, Any], int]]:
+    """Order flat pr0gramm comments into display tree order: list of (comment, depth).
+
+    Used by both rendering (ui.py) and input/action handling (main.py) so that the
+    focused comment index always refers to the same comment in both places.
+    Orphaned comments (parent missing) are appended at depth 0 so none get lost.
+    """
+    by_parent: dict[int, list[dict[str, Any]]] = {}
+    for c in comments:
+        parent = c.get("parent", 0)
+        by_parent.setdefault(parent, []).append(c)
+
+    ordered: list[tuple[dict[str, Any], int]] = []
+    visited: set[int] = set()
+
+    def recurse(parent_id: int, depth: int) -> None:
+        for child in by_parent.get(parent_id, []):
+            child_id = child.get("id", 0)
+            if child_id in visited:
+                continue
+            visited.add(child_id)
+            ordered.append((child, depth))
+            recurse(child_id, depth + 1)
+
+    recurse(0, 0)
+
+    # Append orphaned comments whose parent is not part of the response
+    for c in comments:
+        cid = c.get("id", 0)
+        if cid not in visited:
+            visited.add(cid)
+            ordered.append((c, 0))
+
+    return ordered
+
 
 def parse_me_cookie(me_cookie: str | None) -> tuple[str | None, str | None]:
     """Extract username and 16-character voting nonce from a pr0gramm 'me' cookie.
@@ -307,6 +374,19 @@ class Pr0API:
             logger.error("Error fetching item info for %d: %s", item_id, e)
             return {"tags": [], "comments": [], "error": str(e)}
 
+    def _post_action(self, path: str, data: dict[str, Any], error_label: str) -> dict[str, Any]:
+        """Execute an authenticated POST action and detect both HTTP and API-level errors."""
+        try:
+            resp = self._request_with_fallback("POST", path, data=data)
+            result = resp.json()
+            api_err = extract_api_error(result)
+            if api_err:
+                return {"success": False, "result": result, "error": api_err}
+            return {"success": True, "result": result, "error": None}
+        except Exception as e:
+            logger.error("%s: %s", error_label, e)
+            return {"success": False, "error": _error_from_http_exception(e) or str(e)}
+
     def vote(self, item_id: int, vote_val: int) -> dict[str, Any]:
         """Vote on an item: 1 (Upvote / Blussi), -1 (Downvote), 0 (Neutralize).
 
@@ -323,13 +403,7 @@ class Pr0API:
             "vote": int(vote_val),
             "_nonce": self.nonce,
         }
-        try:
-            resp = self._request_with_fallback("POST", "/items/vote", data=data)
-            result = resp.json()
-            return {"success": True, "result": result, "error": None}
-        except Exception as e:
-            logger.error("Error voting on item %d: %s", item_id, e)
-            return {"success": False, "error": str(e)}
+        return self._post_action("/items/vote", data, f"Error voting on item {item_id}")
 
     def vote_comment(self, comment_id: int, vote_val: int) -> dict[str, Any]:
         """Vote on a comment: 1 (Upvote / Blussi), -1 (Downvote), 0 (Neutralize).
@@ -347,13 +421,7 @@ class Pr0API:
             "vote": int(vote_val),
             "_nonce": self.nonce,
         }
-        try:
-            resp = self._request_with_fallback("POST", "/comments/vote", data=data)
-            result = resp.json()
-            return {"success": True, "result": result, "error": None}
-        except Exception as e:
-            logger.error("Error voting on comment %d: %s", comment_id, e)
-            return {"success": False, "error": str(e)}
+        return self._post_action("/comments/vote", data, f"Error voting on comment {comment_id}")
 
     def post_comment(self, item_id: int, parent_id: int, text: str) -> dict[str, Any]:
         """Post a comment or reply to an existing comment.
@@ -378,19 +446,7 @@ class Pr0API:
             "comment": text,
             "_nonce": self.nonce,
         }
-        try:
-            resp = self._request_with_fallback("POST", "/comments/post", data=data)
-            result = resp.json()
-            return {"success": True, "result": result, "error": None}
-        except Exception as e:
-            logger.error("Error posting comment on item %d: %s", item_id, e)
-            return {"success": False, "error": str(e)}
-            resp.raise_for_status()
-            result = resp.json()
-            return {"success": True, "result": result, "error": None}
-        except Exception as e:
-            logger.error("Error posting comment on item %d: %s", item_id, e)
-            return {"success": False, "error": str(e)}
+        return self._post_action("/comments/post", data, f"Error posting comment on item {item_id}")
 
     @staticmethod
     def is_video(item: dict[str, Any]) -> bool:
@@ -485,21 +541,30 @@ class Pr0API:
                         "error": "Server meldete Erfolg, aber kein 'me'-Cookie erhalten.",
                     }
             else:
-                err_code = resp_data.get("error", "unknown")
-                err_msgs = {
-                    "invalidCaptcha": "Falscher Captcha-Code. Bitte erneut versuchen.",
-                    "invalidLogin": "Benutzername oder Passwort ist nicht korrekt.",
-                    "emailNotConfirmed": "E-Mail-Adresse ist noch nicht bestätigt.",
-                    "banned": "Dieser Account ist gesperrt.",
-                    "badRequest": "Ungültige Anfrage.",
-                }
-                msg = err_msgs.get(err_code, f"Fehler bei Anmeldung: {err_code}")
+                err_code = str(resp_data.get("error", "unknown"))
+                msg = LOGIN_ERROR_MESSAGES.get(err_code, f"Fehler bei Anmeldung: {err_code}")
                 return {
                     "success": False,
                     "username": None,
                     "me_cookie": None,
                     "error": msg,
                 }
+        except requests.HTTPError as e:
+            # pr0gramm returns HTTP 4xx with a JSON body like {"error": "invalidLogin"}
+            err_code = "unknown"
+            if e.response is not None:
+                try:
+                    err_code = str(e.response.json().get("error", "unknown"))
+                except Exception:
+                    err_code = f"HTTP {e.response.status_code}"
+            logger.info("Login rejected by server: %s", err_code)
+            msg = LOGIN_ERROR_MESSAGES.get(err_code, f"Fehler bei Anmeldung: {err_code}")
+            return {
+                "success": False,
+                "username": None,
+                "me_cookie": None,
+                "error": msg,
+            }
         except Exception as e:
             logger.error("Login request failed: %s", e)
             return {

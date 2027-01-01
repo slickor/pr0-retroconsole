@@ -25,14 +25,14 @@ Write-Host "==========================================================" -Foregro
 Write-Host "Projektverzeichnis: $ScriptDir" -ForegroundColor Gray
 
 # 1. Version aus src/version.py ermitteln
-$Version = "0.2.0"
+$Version = "0.4.13"
 try {
     $verOut = python -c "import src.version; print(src.version.VERSION)" 2>$null
     if ($verOut) {
         $Version = "$verOut".Trim()
     }
 } catch {
-    $Version = "0.2.0"
+    $Version = "0.4.13"
 }
 
 Write-Host "Build-Version:      v$Version" -ForegroundColor Yellow

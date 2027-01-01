@@ -38,7 +38,7 @@ except Exception:
 
 import pygame
 
-from api import Pr0API, FLAG_SFW, FLAG_NSFW, FLAG_NSFL, FLAG_NSFP
+from api import Pr0API, FLAG_SFW, FLAG_NSFW, FLAG_NSFL, FLAG_NSFP, order_comments_for_display
 from cache import MediaCache
 from input import (
     InputManager,
@@ -100,6 +100,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "av_cookie": "",
     "cache_dir": "/tmp/pr0cache",
     "max_cache_files": 100,
+    "max_cache_mb": 96,
     "button_layout": "auto",
     "fps": 30,
 }
@@ -190,6 +191,7 @@ class Pr0App:
         self.cache = MediaCache(
             cache_dir=self.config.get("cache_dir", "/tmp/pr0cache"),
             max_files=self.config.get("max_cache_files", 100),
+            max_bytes=int(self.config.get("max_cache_mb", 96)) * 1024 * 1024,
             me_cookie=self.me_cookie,
             av_cookie=self.av_cookie,
         )
@@ -255,6 +257,7 @@ class Pr0App:
         # Threading / Background tasks
         self.task_queue: queue.Queue[dict[str, Any]] = queue.Queue()
         self.is_fetching_feed: bool = False
+        self._feed_generation: int = 0
 
         # Account Login State
         self.login_mode: str = "qr"
@@ -437,39 +440,58 @@ class Pr0App:
     # Background Task Runner (ha-retroconsole pattern)
     # -------------------------------------------------------------------------
 
-    def _start_background_task(self, task_type: str, target_func: Any, *args: Any, **kwargs: Any) -> None:
+    def _start_background_task(
+        self,
+        task_type: str,
+        target_func: Any,
+        *args: Any,
+        meta: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
         """Execute a function in a background thread and deliver its result to the queue."""
         def wrapper() -> None:
+            if meta:
+                payload: dict[str, Any] = dict(meta)
+            else:
+                payload = {}
             try:
                 res = target_func(*args, **kwargs)
-                self.task_queue.put({"status": "success", "type": task_type, "result": res})
+                payload.update({"status": "success", "type": task_type, "result": res})
             except Exception as e:
                 logger.error("Background task %s failed: %s", task_type, e)
-                self.task_queue.put({"status": "error", "type": task_type, "error": str(e)})
+                payload.update({"status": "error", "type": task_type, "error": str(e)})
+            self.task_queue.put(payload)
 
         t = threading.Thread(target=wrapper, daemon=True)
         t.start()
 
     def fetch_feed(self, append: bool = False) -> None:
-        """Fetch feed items from API asynchronously."""
-        if self.is_fetching_feed:
+        """Fetch feed items from API asynchronously.
+
+        A fresh fetch (append=False) always supersedes any older in-flight request via
+        a generation counter; stale responses are ignored when they arrive.
+        """
+        if append and self.is_fetching_feed:
             return
+        if not append:
+            self._feed_generation += 1
+            self.last_api_item_id = None
+        generation = self._feed_generation
         self.is_fetching_feed = True
 
-        if not append:
-            self.last_api_item_id = None
-
         older_id = self.last_api_item_id if (append and self.last_api_item_id) else (self.items[-1]["id"] if (append and self.items) else None)
+        promoted = self.promoted
+        flags = self.flags
 
         def do_fetch() -> dict[str, Any]:
             return self.api.get_items(
-                promoted=self.promoted,
-                flags=self.flags,
+                promoted=promoted,
+                flags=flags,
                 older=older_id,
             )
 
         task_type = "feed_append" if append else "feed_fresh"
-        self._start_background_task(task_type, do_fetch)
+        self._start_background_task(task_type, do_fetch, meta={"gen": generation})
 
     def fetch_post_info(self, item_id: int) -> None:
         """Fetch tags and comments for post details overlay."""
@@ -479,7 +501,7 @@ class Pr0App:
         def do_fetch_info() -> dict[str, Any]:
             return self.api.get_info(item_id)
 
-        self._start_background_task("post_info", do_fetch_info)
+        self._start_background_task("post_info", do_fetch_info, meta={"item_id": item_id})
 
     def cast_vote(self, item_id: int, vote_val: int) -> None:
         """Cast upvote/downvote asynchronously."""
@@ -490,11 +512,22 @@ class Pr0App:
         def do_vote() -> dict[str, Any]:
             return self.api.vote(item_id, vote_val)
 
-        self._start_background_task("vote", do_vote)
-        if vote_val == 1:
-            self.set_toast("+1 Blussi vergeben!", COLOR_GREEN, duration=1.8)
-        elif vote_val == -1:
-            self.set_toast("-1 Downvote vergeben!", COLOR_RED, duration=1.8)
+        self._start_background_task("vote", do_vote, meta={"vote_val": vote_val, "item_id": item_id})
+
+    def _invalidate_current_comment_cache(self) -> None:
+        """Drop cached comment layout for the currently selected post."""
+        if self.items and 0 <= self.selected_idx < len(self.items):
+            self.ui.clear_comment_cache(self.items[self.selected_idx]["id"])
+
+    def _rollback_comment_vote(self, comment_id: int, rollback: dict[str, int]) -> None:
+        """Restore previous comment vote state after a failed vote request."""
+        for c in self.current_post_info.get("comments", []):
+            if c.get("id") == comment_id:
+                c["up"] = rollback.get("up", c.get("up", 0))
+                c["down"] = rollback.get("down", c.get("down", 0))
+                c["user_vote"] = rollback.get("user_vote", c.get("user_vote", 0))
+                break
+        self._invalidate_current_comment_cache()
 
     def cast_comment_vote(self, comment_id: int, vote_val: int) -> None:
         """Cast comment upvote/downvote asynchronously with optimistic UI update."""
@@ -503,45 +536,46 @@ class Pr0App:
             return
 
         # Optimistically update in self.current_post_info["comments"]
+        new_vote = vote_val
+        rollback: dict[str, int] | None = None
         for c in self.current_post_info.get("comments", []):
             if c.get("id") == comment_id:
                 prev_vote = c.get("user_vote", 0)
+                prev_up = c.get("up", 0)
+                prev_down = c.get("down", 0)
+                rollback = {"up": prev_up, "down": prev_down, "user_vote": prev_vote}
                 if prev_vote == vote_val:
                     # Neutralize vote
                     new_vote = 0
                     if vote_val == 1:
-                        c["up"] = max(0, c.get("up", 0) - 1)
+                        c["up"] = max(0, prev_up - 1)
                     else:
-                        c["down"] = max(0, c.get("down", 0) - 1)
+                        c["down"] = max(0, prev_down - 1)
                 else:
                     new_vote = vote_val
-                    if prev_vote == 1:
-                        c["up"] = max(0, c.get("up", 0) - 1)
-                    elif prev_vote == -1:
-                        c["down"] = max(0, c.get("down", 0) - 1)
-
+                    up = max(0, prev_up - (1 if prev_vote == 1 else 0))
+                    down = max(0, prev_down - (1 if prev_vote == -1 else 0))
                     if vote_val == 1:
-                        c["up"] = c.get("up", 0) + 1
+                        up += 1
                     elif vote_val == -1:
-                        c["down"] = c.get("down", 0) + 1
+                        down += 1
+                    c["up"] = up
+                    c["down"] = down
 
                 c["user_vote"] = new_vote
                 break
 
         # Clear layout cache for this post so updated score is rendered immediately
-        if self.items and self.selected_idx < len(self.items):
-            post_id = self.items[self.selected_idx]["id"]
-            self.ui.clear_comment_cache(post_id)
+        self._invalidate_current_comment_cache()
 
-        if vote_val == 1:
-            self.set_toast("+1 Blussi vergeben!", COLOR_GREEN, duration=1.8)
-        elif vote_val == -1:
-            self.set_toast("-1 Downvote vergeben!", COLOR_RED, duration=1.8)
+        meta: dict[str, Any] = {"comment_id": comment_id, "vote_val": new_vote}
+        if rollback is not None:
+            meta["rollback"] = rollback
 
         def do_vote_comment() -> dict[str, Any]:
-            return self.api.vote_comment(comment_id, vote_val)
+            return self.api.vote_comment(comment_id, new_vote)
 
-        self._start_background_task("vote_comment", do_vote_comment)
+        self._start_background_task("vote_comment", do_vote_comment, meta=meta)
 
     def _commit_comment_keyboard(self) -> None:
         """Submit typed comment or reply to pr0gramm API."""
@@ -651,6 +685,7 @@ class Pr0App:
             return
 
         actions = self.input_mgr.poll_actions()
+        action_keys = list(self.input_mgr.last_action_keys)
 
         # Smooth continuous scrolling in post view when holding analog stick
         if self.state == STATE_POST and not self.virtual_keyboard and not self.comment_modal_open:
@@ -670,10 +705,31 @@ class Pr0App:
                 if scroll_delta != 0:
                     self.fullscreen_image_scroll_y = max(0, min(self.max_fullscreen_image_scroll, self.fullscreen_image_scroll_y + scroll_delta))
 
-        # Handle physical keyboard typing when virtual keyboard is active
+        # Handle physical keyboard typing when virtual keyboard is active.
+        # Keys consumed as text/submit/cancel here must NOT also trigger their
+        # mapped game actions (e.g. 'q' typing vs. ACTION_BACK, space vs. ACTION_SELECT).
+        consumed_key_codes: set[int] = set()
         if self.virtual_keyboard:
+            gptokeyb_keys: set[int] = set()
+            if self.input_mgr.is_gptokeyb_active:
+                # Tasten, die gptokeyb aus Gamepad-Eingaben erzeugt (D-Pad, A/B/X/Y, START, ...)
+                # sind Steuerbefehle und keine physische Texteingabe.
+                gptokeyb_keys = {
+                    pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT, pygame.K_RIGHT,
+                    pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_ESCAPE,
+                    pygame.K_i, pygame.K_TAB, pygame.K_e, pygame.K_r,
+                    pygame.K_t, pygame.K_F1, pygame.K_w, pygame.K_s,
+                }
             for k_ev in self.input_mgr.last_key_events:
+                if k_ev.key in gptokeyb_keys:
+                    continue
                 res = self.virtual_keyboard.handle_physical_key(k_ev)
+                unicode_ch = getattr(k_ev, "unicode", "")
+                is_text_key = bool(unicode_ch) and unicode_ch.isprintable()
+                if is_text_key or k_ev.key in (
+                    pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_ESCAPE, pygame.K_BACKSPACE,
+                ):
+                    consumed_key_codes.add(k_ev.key)
                 if res == "DONE":
                     if self.state == STATE_LOGIN:
                         self._commit_keyboard()
@@ -690,7 +746,9 @@ class Pr0App:
                         self.comment_reply_author = None
                     break
 
-        for action in actions:
+        for action, src_key in zip(actions, action_keys):
+            if src_key is not None and src_key in consumed_key_codes:
+                continue
             if action == ACTION_QUIT:
                 self.running = False
                 return
@@ -1199,7 +1257,8 @@ class Pr0App:
             return
 
         # 2. Focus navigation between Media (0) -> New Comment (1) -> Comments (2..N+1)
-        comments = self.current_post_info.get("comments", [])
+        # Same tree order as ui.render_post so focus indices resolve to the same comment.
+        comments = [c for c, _ in order_comments_for_display(self.current_post_info.get("comments", []))]
         max_focus_idx = 1 + len(comments)
 
         if action == ACTION_DOWN:
@@ -1738,6 +1797,31 @@ class Pr0App:
     # Main Loop & Render Dispatch
     # -------------------------------------------------------------------------
 
+    def _current_post_id(self) -> int | None:
+        """Return the item ID of the currently selected post, if any."""
+        if self.items and 0 <= self.selected_idx < len(self.items):
+            return self.items[self.selected_idx].get("id")
+        return None
+
+    def _handle_vote_result(self, task: dict[str, Any], vote_result: dict[str, Any]) -> None:
+        """Show toast / rollback optimistic UI based on a finished vote request."""
+        task_type = task.get("type")
+        vote_val = task.get("vote_val", 0)
+        if vote_result.get("success"):
+            logger.info("Vote (%s) succeeded: %s", task_type, vote_result.get("result"))
+            if vote_val == 1:
+                self.set_toast("+1 Blussi vergeben!", COLOR_GREEN, duration=1.8)
+            elif vote_val == -1:
+                self.set_toast("-1 Downvote vergeben!", COLOR_RED, duration=1.8)
+            elif task_type == "vote_comment":
+                self.set_toast("Vote entfernt.", COLOR_ORANGE, duration=1.8)
+        else:
+            err = vote_result.get("error", "Unbekannter Fehler")
+            logger.warning("Vote (%s) failed: %s", task_type, err)
+            if task_type == "vote_comment" and isinstance(task.get("rollback"), dict):
+                self._rollback_comment_vote(task.get("comment_id", 0), task["rollback"])
+            self.set_toast(f"Vote fehlgeschlagen: {err}", COLOR_RED, duration=2.5)
+
     def _process_background_tasks(self) -> None:
         """Process completed tasks from the worker queue."""
         while True:
@@ -1748,6 +1832,20 @@ class Pr0App:
 
             status = task.get("status")
             task_type = task.get("type")
+
+            # Ignore responses from superseded feed requests (filter/mode changed meanwhile)
+            if task_type in ("feed_fresh", "feed_append"):
+                task_gen = task.get("gen")
+                if task_gen is not None and task_gen != self._feed_generation:
+                    logger.debug("Ignoring stale %s response (gen %s != %s)", task_type, task_gen, self._feed_generation)
+                    continue
+
+            # Ignore post_info responses that belong to a post we already left
+            if task_type == "post_info":
+                target_id = task.get("item_id")
+                if target_id is not None and target_id != self._current_post_id():
+                    logger.debug("Ignoring stale post_info for item %s (current %s)", target_id, self._current_post_id())
+                    continue
 
             if status == "success":
                 result = task.get("result", {})
@@ -1793,8 +1891,8 @@ class Pr0App:
                     self.current_post_info = result
                     self.is_loading_info = False
                 elif task_type in ("vote", "vote_comment"):
-                    res = result.get("result", {})
-                    logger.info("Vote cast result: %s", res)
+                    vote_result = result if isinstance(result, dict) else {}
+                    self._handle_vote_result(task, vote_result)
                 elif task_type == "post_comment":
                     p_id = result.get("post_id")
                     res = result.get("res", {})
@@ -1821,7 +1919,9 @@ class Pr0App:
                 elif task_type == "post_info":
                     self.is_loading_info = False
                     self.set_toast("Fehler beim Laden der Kommentare!", COLOR_RED, duration=2.0)
-                elif task_type == "vote_comment":
+                elif task_type in ("vote", "vote_comment"):
+                    if task_type == "vote_comment" and isinstance(task.get("rollback"), dict):
+                        self._rollback_comment_vote(task.get("comment_id", 0), task["rollback"])
                     self.set_toast("Fehler beim Bewerten!", COLOR_RED, duration=2.0)
                 elif task_type == "post_comment":
                     self.set_toast("Fehler beim Senden des Kommentars!", COLOR_RED, duration=2.5)
@@ -2049,7 +2149,9 @@ class Pr0App:
                 self.login_success_pending = None
                 self.config["me_cookie"] = cookie
                 self.me_cookie = cookie
-                self.api.update_cookie(cookie)
+                # api.login() already applied the cookie and synced the session in the
+                # background thread; calling update_cookie() here again would block the
+                # main thread on a redundant network request.
                 self.av_cookie = self.api.av_cookie or ""
                 self.config["av_cookie"] = self.av_cookie
                 self.cache.set_cookie(self.me_cookie, self.av_cookie)

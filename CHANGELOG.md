@@ -11,6 +11,43 @@ und dieses Projekt folgt [Semantic Versioning](https://semver.org/lang/de/).
 
 ---
 
+## [0.4.13] - 2027-01-01
+
+### Behoben
+- **Kommentar-Fokus & Bewertung treffen jetzt den richtigen Kommentar:**
+  - Die Kommentar-Baumreihenfolge wird zentral über `order_comments_for_display()` in `api.py` erzeugt und sowohl von der Darstellung (`ui.py`) als auch von der Eingabe-/Aktionslogik (`main.py`) verwendet. Bei Antworten/verschachtelten Kommentaren weicht der fokussierte Kommentar nicht mehr von dem markierten ab.
+- **Veraltete Background-Antworten überschreiben nicht mehr den aktuellen Zustand:**
+  - Feed-Requests nutzen einen Generation-Counter (`_feed_generation`), sodass Antworten überholter Filter-/Moduswechsel verworfen werden.
+  - `post_info`-Antworten tragen ihre `item_id` und werden ignoriert, wenn der Nutzer inzwischen bei einem anderen Post ist.
+- **Login-Fehlermeldungen funktionieren zuverlässig:**
+  - HTTP-4xx-Antworten von pr0gramm (z. B. `invalidLogin`, `invalidCaptcha`, `banned`) werden als JSON ausgewertet und den deutschen Fehlermeldungen in `LOGIN_ERROR_MESSAGES` zugeordnet, statt als generischer Verbindungsfehler zu erscheinen.
+- **Ehrliches Vote-Feedback inklusive Rollback:**
+  - `vote`, `vote_comment` und `post_comment` prüfen jetzt auch JSON-Fehler im 200er-Response (`_post_action`).
+  - Erfolgs-Toasts erscheinen erst nach Serverbestätigung; bei Fehlern gibt es eine rote Meldung und einen Rollback des optimistischen Kommentar-Votes (Score + `user_vote`).
+  - Das Entfernen eines Kommentar-Votes sendet nun korrekt `0` an den Server.
+- **Tastatur-Doppeleingabe beseitigt:**
+  - Physische Tasten, die Text/Enter/Esc/Backspace an die virtuelle Tastatur liefern, lösen nicht mehr zusätzlich die gemappten Game-Actions aus. `poll_actions()` liefert dafür parallele Quell-Tasten-Codes (`last_action_keys`); die virtuelle Tastatur verarbeitet zudem `solo_flag` (Backspace) und `settings` (Fertig).
+- **Gamepad-Eingabe robust gemacht:**
+  - Achse 4/5 (L2/R2-Trigger auf Standard-Gamepads) werden nicht mehr als rechter Scroll-Stick interpretiert; R3/L3 (Buttons 9/10) nicht mehr als L2/R2.
+  - `JOYBUTTONUP` gibt nur noch die Aktion des tatsächlich losgelassenen Buttons frei statt aller gehaltenen Buttons.
+- **Session-Cookie nicht mehr im Log:**
+  - `video.py` redigiert `Cookie:`-Header in kommandierenden Log-Ausgaben (`Cookie: <redacted>`) für Inline-Audio und externe Player.
+- **Cache: Streaming, Byte-Limit und Negative-Cache:**
+  - Downloads werden mit `stream=True` in 64-KiB-Chunks in `.part`-Dateien geschrieben, statt komplette Dateien in den RAM zu laden.
+  - Neues Disk-Budget `max_cache_mb` (Standard 96 MB) zusätzlich zum Dateilimit; zu große Dateien werden abgelehnt und `.part`-Reste sauber entfernt.
+  - Surface-Cache ist zusätzlich auf 64 MB Speicher begrenzt (LRU nach Bytes und Anzahl).
+  - Fehlgeschlagene Downloads (z. B. 403/404/Netzwerkfehler) landen für 30 s in einem Negative-Cache, statt bei jedem Frame erneut angefragt zu werden; ein Cookie-Update setzt das Backoff zurück.
+  - `_cached_urls` wird bei Eviction/Korruption bereinigt und threadsicher zugriffen; Thumbnail-Host und User-Agent werden aus `api.py` übernommen.
+- **UI-Scaled-Surface-Cache stabilisiert:**
+  - Stabile URL-Keys statt `id(surf)` (keine Kollisionen nach Garbage Collection), Einzel-Eviction statt Komplett-Leeren bei 64 Einträgen und kein Caching riesiger „Tapeten“-Surfaces (> 8 MB skaliert).
+- **Kein blockierender Doppel-Sync nach Login:**
+  - Der redundante `api.update_cookie()`-Aufruf im Main-Loop wurde entfernt, da `api.login()` Session und Cookies bereits im Hintergrund-Thread synchronisiert.
+
+### Aufgeräumt
+- Toter Duplikat-Block in `post_comment()` (`api.py`) entfernt.
+
+---
+
 ## [0.4.12] - 2026-10-25
 
 ### Behoben

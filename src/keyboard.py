@@ -101,9 +101,12 @@ class VirtualKeyboard:
         elif action in ("extra", "info"):  # [X] Button -> Shortcut for SHIFT
             self.is_shift = not self.is_shift
 
-        elif action == "toggle_mode":  # [Y] Button -> Shortcut for Backspace
+        elif action in ("toggle_mode", "solo_flag"):  # [Y] Button -> Shortcut for Backspace
             if self.text:
                 self.text = self.text[:-1]
+
+        elif action == "settings":  # [START] Button -> confirm input
+            return "DONE"
 
         elif action == "back":  # [B] Button
             return "CANCEL"

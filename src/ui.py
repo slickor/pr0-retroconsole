@@ -19,9 +19,9 @@ from typing import Any
 import pygame
 
 try:
-    from api import Pr0API, FLAG_SFW, FLAG_NSFW, FLAG_NSFL, FLAG_NSFP
+    from api import Pr0API, FLAG_SFW, FLAG_NSFW, FLAG_NSFL, FLAG_NSFP, order_comments_for_display
 except ImportError:
-    from .api import Pr0API, FLAG_SFW, FLAG_NSFW, FLAG_NSFL, FLAG_NSFP
+    from .api import Pr0API, FLAG_SFW, FLAG_NSFW, FLAG_NSFL, FLAG_NSFP, order_comments_for_display
 
 try:
     from version import VERSION
@@ -166,7 +166,7 @@ class UIRenderer:
         self.set_theme(self.current_theme_key, self.current_accent_key)
 
         # Caching for high-performance rendering (60 FPS on Tapeten & 500+ comments)
-        self._scaled_surf_cache: dict[tuple[int, int, int], pygame.Surface] = {}
+        self._scaled_surf_cache: dict[tuple[Any, int, int], pygame.Surface] = {}
         self._comment_layout_cache: dict[tuple[int, int, int], list[dict[str, Any]]] = {}
 
         # Grid layout metrics
@@ -250,18 +250,32 @@ class UIRenderer:
     # Surface & Layout Cache Helpers (Optimization)
     # -------------------------------------------------------------------------
 
-    def _get_scaled_surface(self, surf: pygame.Surface, target_w: int, target_h: int) -> pygame.Surface:
-        """Cache smoothscaled surfaces to avoid repeating CPU-heavy scaling every frame."""
+    def _get_scaled_surface(
+        self,
+        surf: pygame.Surface,
+        target_w: int,
+        target_h: int,
+        cache_key: Any | None = None,
+    ) -> pygame.Surface:
+        """Cache smoothscaled surfaces to avoid repeating CPU-heavy scaling every frame.
+
+        ``cache_key`` should be a stable identity (e.g. the media URL). Falling back
+        to ``id(surf)`` is unsafe across GC cycles since ids can be reused.
+        """
         if surf.get_width() == target_w and surf.get_height() == target_h:
             return surf
-        key = (id(surf), target_w, target_h)
+        key = (cache_key if cache_key is not None else id(surf), target_w, target_h)
         cached = self._scaled_surf_cache.get(key)
         if cached is not None:
             return cached
-        if len(self._scaled_surf_cache) > 12:
-            self._scaled_surf_cache.clear()
         scaled = pygame.transform.smoothscale(surf, (target_w, target_h))
-        self._scaled_surf_cache[key] = scaled
+        # Do not keep huge scaled "Tapeten" surfaces in RAM; only cache modest ones.
+        if target_w * target_h * 4 <= 8 * 1024 * 1024:
+            if len(self._scaled_surf_cache) >= 64:
+                # Evict the oldest entry instead of clearing everything (prevents thrashing).
+                oldest_key = next(iter(self._scaled_surf_cache))
+                del self._scaled_surf_cache[oldest_key]
+            self._scaled_surf_cache[key] = scaled
         return scaled
 
     def _get_comment_layout(self, item_id: int, comments: list[dict[str, Any]], content_w: int) -> list[dict[str, Any]]:
@@ -779,7 +793,7 @@ class UIRenderer:
                 if thumb_surf:
                     inner_w = card_w - 8
                     inner_h = card_h - 8
-                    scaled_thumb = self._get_scaled_surface(thumb_surf, inner_w, inner_h)
+                    scaled_thumb = self._get_scaled_surface(thumb_surf, inner_w, inner_h, cache_key=thumb_url)
                     self.screen.blit(scaled_thumb, (x + 4, y + 4))
                 else:
                     placeholder_txt = "..."
@@ -888,7 +902,7 @@ class UIRenderer:
                     scale_factor = min(max_w / orig_w, max_h / orig_h)
                     target_w = max(120, int(orig_w * scale_factor))
                     target_h = max(70, int(orig_h * scale_factor))
-                    scaled_surf = self._get_scaled_surface(active_surf, target_w, target_h)
+                    scaled_surf = self._get_scaled_surface(active_surf, target_w, target_h, cache_key=thumb_url)
 
                 draw_x = (viewport_w - target_w) // 2
                 focus_targets[0] = (0, target_h)
@@ -914,7 +928,7 @@ class UIRenderer:
                     target_h = int(orig_h * (target_w / orig_w))
                     draw_x = content_x
                     focus_targets[0] = (0, target_h)
-                    scaled_surf = self._get_scaled_surface(active_surf, target_w, target_h)
+                    scaled_surf = self._get_scaled_surface(active_surf, target_w, target_h, cache_key=media_url)
                     if curr_y + target_h >= view_y_start and curr_y <= view_y_end:
                         self.screen.blit(scaled_surf, (draw_x, curr_y))
                     curr_y += target_h + 14
@@ -926,7 +940,7 @@ class UIRenderer:
                     target_h = max(60, int(orig_h * scale_factor))
                     draw_x = (viewport_w - target_w) // 2
                     focus_targets[0] = (0, target_h)
-                    scaled_surf = self._get_scaled_surface(active_surf, target_w, target_h)
+                    scaled_surf = self._get_scaled_surface(active_surf, target_w, target_h, cache_key=media_url)
                     if curr_y + target_h >= view_y_start and curr_y <= view_y_end:
                         self.screen.blit(scaled_surf, (draw_x, curr_y))
                     curr_y += target_h + 14
@@ -1388,22 +1402,12 @@ class UIRenderer:
     # -------------------------------------------------------------------------
 
     def _build_comment_tree(self, comments: list[dict[str, Any]]) -> list[tuple[dict[str, Any], int]]:
-        """Order comments hierarchically into (comment, depth) tuples."""
-        by_parent: dict[int, list[dict[str, Any]]] = {}
-        for c in comments:
-            parent = c.get("parent", 0)
-            by_parent.setdefault(parent, []).append(c)
+        """Order comments hierarchically into (comment, depth) tuples.
 
-        ordered: list[tuple[dict[str, Any], int]] = []
-
-        def recurse(parent_id: int, depth: int) -> None:
-            children = by_parent.get(parent_id, [])
-            for child in children:
-                ordered.append((child, depth))
-                recurse(child.get("id", 0), depth + 1)
-
-        recurse(0, 0)
-        return ordered
+        Delegates to the shared helper in api.py so that main.py input handling
+        uses exactly the same ordering for focus indices.
+        """
+        return order_comments_for_display(comments)
 
     def _wrap_text(self, text: str, font: pygame.font.Font, max_width: int) -> list[str]:
         """Wrap a multi-line string to fit within max_width pixels with cached word measurements."""
@@ -1920,7 +1924,8 @@ class UIRenderer:
             max_scroll = 0
             clamped_scroll = 0
 
-        scaled_surf = self._get_scaled_surface(active_surf, target_w, target_h)
+        cache_key = media_url if active_surf is full_surf else thumb_url
+        scaled_surf = self._get_scaled_surface(active_surf, target_w, target_h, cache_key=cache_key)
         self.screen.blit(scaled_surf, (draw_x, draw_y))
 
         # Right-side sleek scroll bar for tall images

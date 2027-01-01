@@ -65,6 +65,7 @@ class InputManager:
 
         # Autorepeat & Continuous Hold tracking
         self._held_actions: dict[str, float] = {}  # action -> press_timestamp
+        self._button_actions: dict[int, str] = {}  # button index -> action held by that button
         self._last_repeat_times: dict[str, float] = {}  # action -> last_fired_timestamp
         self.stick_lx: float = 0.0
         self.stick_ly: float = 0.0
@@ -79,6 +80,9 @@ class InputManager:
             "timestamp": 0.0,
         }
         self.last_key_events: list[pygame.event.Event] = []
+        # Parallel to the list returned by poll_actions(): source key code if the
+        # action came from a KEYDOWN event, else None (joystick, autorepeat, ...).
+        self.last_action_keys: list[int | None] = []
         self.is_trimui: bool = False
 
         # Detect gptokeyb
@@ -319,12 +323,13 @@ class InputManager:
                     act, lbl = ACTION_UPVOTE, "R1"
                 elif btn in (BTN_L1, 4):
                     act, lbl = ACTION_DOWNVOTE, "L1"
-                elif btn in (9, 10):
-                    act, lbl = ACTION_TOGGLE_MODE, f"L2/R2 (Button {btn})"
                 elif btn in (BTN_START, 7, 11):
                     act, lbl = ACTION_SETTINGS, "START"
                 elif btn in (BTN_BACK, 6):
                     act, lbl = ACTION_BACK, "SELECT"
+                # Hinweis: L2/R2 sind auf Standard-Gamepads Analog-Achsen (4/5) und
+                # keine Buttons. Buttons 9/10 sind R3/L3 und dürfen nicht als
+                # L2/R2 missdeutet werden.
 
             # When gptokeyb is active, face buttons/d-pad/start/back are handled by gptokeyb key strokes.
             # Only shoulder buttons (L1/R1, L2/R2) and START are allowed as fallback here in case gptokeyb dropped them.
@@ -335,13 +340,15 @@ class InputManager:
                 actions.append(act)
                 self._record_diag(lbl, act, "JOYBUTTONDOWN", f"Button {btn}")
                 self._held_actions[act] = time.time()
+                self._button_actions[btn] = act
                 self._last_repeat_times[act] = time.time()
 
         elif event.type == pygame.JOYBUTTONUP:
             btn = event.button
-            # Clear held button
-            for act in (ACTION_SELECT, ACTION_BACK, ACTION_INFO, ACTION_SETTINGS, ACTION_TOGGLE_MODE, ACTION_SOLO_FLAG, ACTION_UPVOTE, ACTION_DOWNVOTE):
-                self._held_actions.pop(act, None)
+            # Only clear the action held by the button that was actually released.
+            released_act = self._button_actions.pop(btn, None)
+            if released_act:
+                self._held_actions.pop(released_act, None)
 
         # 5. D-Pad Hats
         elif event.type == pygame.JOYHATMOTION:
@@ -381,7 +388,9 @@ class InputManager:
                 self.stick_lx = val
             elif axis == 1:
                 self.stick_ly = val
-            elif axis in (3, 4):
+            elif axis == 3:
+                # Rechter Stick Y. Achse 4/5 sind auf Standard-Gamepads die Trigger (L2/R2)
+                # und dürfen nicht als Scroll-Stick interpretiert werden.
                 self.stick_ry = val
 
             # Update stick hold states
@@ -411,7 +420,7 @@ class InputManager:
                     self._record_diag(lbl, act, "JOYAXIS", f"Axis 1 = {val:.2f}")
                     self._held_actions[act] = time.time()
                     self._last_repeat_times[act] = time.time()
-                elif axis in (3, 4):  # Right Stick Y
+                elif axis == 3:  # Right Stick Y
                     act = ACTION_SCROLL_UP if state == -1 else ACTION_SCROLL_DOWN
                     lbl = "R-Stick Hoch" if state == -1 else "R-Stick Runter"
                     actions.append(act)
@@ -426,7 +435,7 @@ class InputManager:
                 elif axis == 1:
                     self._held_actions.pop(ACTION_UP, None)
                     self._held_actions.pop(ACTION_DOWN, None)
-                elif axis in (3, 4):
+                elif axis == 3:
                     self._held_actions.pop(ACTION_SCROLL_UP, None)
                     self._held_actions.pop(ACTION_SCROLL_DOWN, None)
 
@@ -434,21 +443,24 @@ class InputManager:
 
     def poll_actions(self) -> list[str]:
         """Poll and return input actions, generating smooth autorepeat when holding buttons or sticks."""
-        raw_actions: list[str] = []
+        raw_actions: list[tuple[str, int | None]] = []
         self.last_key_events.clear()
         for event in pygame.event.get():
-            if event.type == pygame.KEYDOWN:
+            is_keydown = event.type == pygame.KEYDOWN
+            if is_keydown:
                 self.last_key_events.append(event)
             mapped = self.map_event(event)
-            raw_actions.extend(mapped)
+            src_key = event.key if is_keydown else None
+            for act in mapped:
+                raw_actions.append((act, src_key))
 
         now = time.time()
-        filtered_actions: list[str] = []
+        filtered: list[tuple[str, int | None]] = []
 
         # Process discrete incoming actions with debounce
-        for act in raw_actions:
+        for act, src_key in raw_actions:
             if act == ACTION_QUIT:
-                filtered_actions.append(act)
+                filtered.append((act, src_key))
                 continue
 
             # Navigation debounce on first strike
@@ -465,7 +477,7 @@ class InputManager:
                     continue
                 self._last_action_times[act] = now
 
-            filtered_actions.append(act)
+            filtered.append((act, src_key))
 
         # Autorepeat for held directions / sticks (Smooth continuous scrolling!)
         # Initial hold delay: 220ms, repeat interval: 70ms
@@ -482,10 +494,11 @@ class InputManager:
                 press_t = self._held_actions[act]
                 last_rep = self._last_repeat_times.get(act, press_t)
                 if (now - press_t >= 0.22) and (now - last_rep >= 0.07):
-                    filtered_actions.append(act)
+                    filtered.append((act, None))
                     self._last_repeat_times[act] = now
 
-        return filtered_actions
+        self.last_action_keys = [k for _, k in filtered]
+        return [a for a, _ in filtered]
 
     def get_continuous_scroll_y(self) -> float:
         """Return continuous vertical scroll factor (-1.0 to +1.0) for analog sticks or held keys."""
@@ -508,5 +521,6 @@ class InputManager:
         pygame.event.clear()
         self._last_action_times.clear()
         self._held_actions.clear()
+        self._button_actions.clear()
         self._last_repeat_times.clear()
         self._axis_states.clear()

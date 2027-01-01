@@ -38,7 +38,7 @@ flowchart TD
         P2["Phase 2: Postansicht, Video & Auth (v0.3.0 - v0.3.5)<br/>• Hierarchischer Kommentarbaum<br/>• Fullscreen Video mit Audio<br/>• QR-Code Express-Login<br/>• Theming-Engine"]
         P3["Phase 3: UI-Polish & Web-Header (v0.3.6 - v0.3.11)<br/>• Interaktive Header-Navigation<br/>• Caching-Balken & Settings-Scroll<br/>• Schlanke Releases (<800 KB)"]
         P4["Phase 4: Interaktion & Altersgate (v0.3.12 - v0.4.0)<br/>• Altersverifikations-Sync (av-Cookie)<br/>• 10%-Videosprung & Progressbar<br/>• Kommentare bewerten (+/-)<br/>• Antworten & neue Kommentare"]
-        P5["Phase 5: Multi-CFW Kompatibilität & Installer (v0.4.1 - v0.4.9)<br/>• DNS-Resilienz (pr0.app 🔁 pr0gramm.com)<br/>• Knulli & muOS GPU-Fixes<br/>• Universeller SD-Installer (install.ps1)<br/>• 100% Vibecode in Amtssprache"]
+        P5["Phase 5: Multi-CFW Kompatibilität, Installer & Stabilität (v0.4.1 - v0.4.13)<br/>• DNS-Resilienz (pr0.app 🔁 pr0gramm.com)<br/>• Knulli & muOS GPU-Fixes<br/>• Universeller SD-Installer (install.ps1)<br/>• Stabilitäts- & Cache-Fixes (v0.4.13)<br/>• 100% Vibecode in Amtssprache"]
         P1 --> P2 --> P3 --> P4 --> P5
     end
 
@@ -108,7 +108,7 @@ flowchart TD
 * [x] **Kommentare verfassen & Antworten:** Direkte Antworten auf Kommentare oder neue Hauptbeiträge verfassen via Bildschirmtastatur oder externer USB-Tastatur.
 * [x] **Optimistisches UI-Feedback:** Sofortige visuelle Aktualisierung der Benis-Punkte im Interface mit asynchroner API-Synchronisation.
 
-### Phase 5: Multi-CFW Kompatibilität, Installer & Hardware-Layer (v0.4.1 – v0.4.12)
+### Phase 5: Multi-CFW Kompatibilität, Installer & Hardware-Layer (v0.4.1 – v0.4.13)
 * [x] **Multi-Domain Resilienz:** Automatischer DNS- und CDN-Fallback zwischen `pr0gramm.com` und `pr0.app` mit Wiederholungsversuchen.
 * [x] **Knulli Fullscreen-Video-Fix:** Exklusiver Display-Wechsel (`pygame.display.quit()` vor dem Start von mpv und nahtloser Re-Init danach), um Mali EGL Surface Collisions zu verhindern.
 * [x] **muOS Native Mali GPU Support (TrimUI Brick):** Automatischer Patcher (`tools/patch_sdl2.py`), der Pygame vor dem Start an die native System-`libSDL2.so` bindet (`LD_PRELOAD` & `RTLD_GLOBAL`), womit das Problem des `driver=offscreen` der manylinux-Wheels gelöst wurde.
@@ -120,13 +120,19 @@ flowchart TD
 * [x] **100% Vibecode & Amtssprache:** Durchgängiges Bekenntnis zur pr0-Amtssprache und 100% Vibecode über alle Projekt-Dateien, Einstellungen und Renderings.
 * [x] **Knulli / Batocera mpv DRM/KMS Fix:** Behebung des Video-Standbild-Bugs auf Knulli durch erzwungenen `--vo=gpu-next,gpu --gpu-context=drm`-Modus und `LD_PRELOAD`-Bereinigung.
 * [x] **Vollbildansicht für Bilder ("Tapeten-Modus"):** Vollbildanzeige für Bilder mit A-Taste (`ACTION_SELECT`) und butterweichem vertikalem Scrollen bei langen Bildern per D-Pad, Analogsticks und Schultertasten.
+* [x] **Stabilitäts-Release v0.4.13 (Kern-Bugfixes & Ressourcenschutz):**
+  * Korrekte Kommentar-Baumreihenfolge für Fokus, Voting und Antworten (`order_comments_for_display()`).
+  * Schutz vor veralteten Background-Antworten (Feed-Generation, `post_info`-`item_id`).
+  * Zuverlässige Login-Fehlermeldungen für HTTP-4xx-JSON-Antworten sowie ehrliches Vote-Feedback mit Rollback.
+  * Beseitigte Tastatur-Doppeleingabe, korrigierte Gamepad-Achsen/Buttons (`L2/R2` vs. rechter Stick) und button-genaues `JOYBUTTONUP`.
+  * Cookie-Redaktion in Video-Logs, Streaming-Downloads mit 96-MB-Disk-Budget, 64-MB-Surface-Budget, 30-s-Download-Backoff und stabiler URL-basierter Scaled-Surface-Cache.
 
 ---
 
 ## 🚀 Künftige Ziele & Roadmap
 
 ```
-v0.4.12 (Aktuell) ──► v0.4.13+ (Stabilität & Tests) ──► v0.5.0 (Interaktion & Suche) ──► v0.6.0 (Media & Audio) ──► v1.0.0 (Gold Master)
+v0.4.13 (Aktuell) ──► v0.4.14+ (Restliche Stabilität & Tests) ──► v0.5.0 (Interaktion & Suche) ──► v0.6.0 (Media & Audio) ──► v1.0.0 (Gold Master)
 ```
 
 ---
@@ -220,4 +226,4 @@ v0.4.12 (Aktuell) ──► v0.4.13+ (Stabilität & Tests) ──► v0.5.0 (Int
 
 ---
 
-*Stand: Oktober 2026 – pr0-retroconsole v0.4.5*
+*Stand: Januar 2027 – pr0-retroconsole v0.4.13*

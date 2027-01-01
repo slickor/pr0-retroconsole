@@ -23,6 +23,18 @@ import struct
 
 logger = logging.getLogger("pr0.video")
 
+
+def _redact_cmd_for_log(cmd: list[str]) -> str:
+    """Render a command line for logging with authentication cookies masked."""
+    redacted: list[str] = []
+    for part in cmd:
+        if "Cookie:" in part:
+            prefix = part.split("Cookie:", 1)[0]
+            redacted.append(f"{prefix}Cookie: <redacted>")
+        else:
+            redacted.append(part)
+    return " ".join(redacted)
+
 # Keybindings for mpv input configuration (Standard Nintendo layout: A=East=Play/Pause, B=South=Quit)
 MPV_INPUT_CONF_CONTENT = """# pr0-retroconsole mpv controls
 # Seeking controls (10% jumps with visual OSD progress bar)
@@ -340,7 +352,7 @@ class InlineVideoPlayer:
 
         env = get_handheld_env(player.player_path)
         try:
-            logger.info("Starting inline audio companion: %s", " ".join(cmd))
+            logger.info("Starting inline audio companion: %s", _redact_cmd_for_log(cmd))
             self._audio_proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.DEVNULL,
@@ -887,7 +899,7 @@ GAMEPAD_START cycle pause
                 ]
 
         env = get_handheld_env(self.player_path)
-        logger.info("Executing video player: %s", " ".join(cmd))
+        logger.info("Executing video player: %s", _redact_cmd_for_log(cmd))
 
         # Determine back button index and keys based on active layout
         if self.button_layout == "inverted":
